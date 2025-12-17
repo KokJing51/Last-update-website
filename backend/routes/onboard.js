@@ -30,7 +30,8 @@ router.post('/submit', upload.fields([
     { name: 'cover_photo', maxCount: 1 }
 ]), (req, res) => {
     try {
-        const data = JSON.parse(req.body.data); 
+        const data = JSON.parse(req.body.data);
+        const userId = data.user_id; // Get user_id from frontend 
         // Normalize paths for Windows/Mac compatibility
         const logoPath = req.files['logo'] ? 'uploads/' + req.files['logo'][0].filename : null;
         const coverPath = req.files['cover_photo'] ? 'uploads/' + req.files['cover_photo'][0].filename : null;
@@ -113,6 +114,12 @@ router.post('/submit', upload.fields([
     });
 
         const result = insertTransaction();
+        
+        // Update user's merchant_id to link user to merchant
+        if (userId) {
+            db.prepare('UPDATE users SET merchant_id = ? WHERE id = ?').run(result.merchantId, userId);
+        }
+        
         res.json({ success: true, ...result });
 
     } catch (error) {

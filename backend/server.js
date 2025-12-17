@@ -3,9 +3,11 @@ const cors = require('cors');
 const path = require('path');
 const Database = require('better-sqlite3'); 
 const onboardRoutes = require('./routes/onboard');
+const authRoutes = require('./routes/auth');
+const bookingsRoutes = require('./routes/bookings');
 
 const app = express();
-const PORT = 5000;
+const PORT = process.env.PORT || 5000;
 
 app.use(cors());
 app.use(express.json());
@@ -13,8 +15,31 @@ app.use(express.json());
 // 1. Serve Images Publicly
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 
-// 2. Onboarding Routes (Write)
+// 2. Initialize databases
+require('./db/init');
+
+// 2.3. Ensure staff and working_hours tables exist (migration)
+if (process.env.NODE_ENV !== 'production') {
+  try {
+    require('./scripts/fixStaffTable');
+  } catch (error) {
+    console.log('Note: Could not run staff table migration (this is okay if databases are not initialized yet)');
+  }
+}
+
+// 2.5. Create test booking on startup (for development/testing)
+if (process.env.NODE_ENV !== 'production') {
+  try {
+    require('./scripts/seedTestBooking');
+  } catch (error) {
+    console.log('Note: Could not create test booking (this is okay if databases are not initialized yet)');
+  }
+}
+
+// 3. API Routes
 app.use('/api/onboard', onboardRoutes);
+app.use('/api/auth', authRoutes);
+app.use('/api/bookings', bookingsRoutes);
 
 // 3. Marketplace Routes (Read - Merchant DB)
 const merchantDb = new Database(path.join(__dirname, 'Merchantdb/merchant.db'));
@@ -83,44 +108,36 @@ app.get('/api/merchants/:slug', (req, res) => {
     }
 });
 
-// --- [NEW] C. Create Booking Endpoint ---
-app.post('/api/bookings', (req, res) => {
+// Get Services for a Merchant (by merchant_id)
+app.get('/api/merchants/:merchant_id/services', (req, res) => {
     try {
-        const { 
-            merchant_id, service_id, customer_name, customer_phone, 
-            customer_email, booking_date, booking_time, 
-            party_size, total_price, notes 
-        } = req.body;
-
-        if (!merchant_id || !service_id || !customer_name || !customer_phone || !booking_date || !booking_time) {
-            return res.status(400).json({ error: "Missing required fields" });
-        }
-
-        const stmt = bookingDb.prepare(`
-            INSERT INTO bookings (
-                merchant_id, service_id, customer_name, customer_phone, 
-                customer_email, booking_date, booking_time, 
-                party_size, total_price, notes, status
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed')
-        `);
-
-        const info = stmt.run(
-            merchant_id, service_id, customer_name, customer_phone, 
-            customer_email, booking_date, booking_time, 
-            party_size || 1, total_price, notes
-        );
-
-        res.json({ success: true, bookingId: info.lastInsertRowid });
-        console.log(`✅ New Booking Created: ID ${info.lastInsertRowid}`);
-
+        const merchant_id = req.params.merchant_id;
+        const services = merchantDb.prepare('SELECT * FROM services WHERE merchant_id = ?').all(merchant_id);
+        res.json(services);
     } catch (err) {
-        console.error("Booking Error:", err);
-        res.status(500).json({ success: false, error: "Failed to create booking" });
+        console.error(err);
+        res.status(500).json({ error: "Failed to fetch services" });
     }
 });
 
-// --- [NEW] D. Get Booked Slots Endpoint ---
-app.get('/api/bookings', (req, res) => {
+// Get Staff for a Merchant (by merchant_id)
+app.get('/api/merchants/:merchant_id/staff', (req, res) => {
+    try {
+        const merchant_id = req.params.merchant_id;
+        const staff = merchantDb.prepare('SELECT * FROM staff WHERE merchant_id = ?').all(merchant_id);
+        const cleanedStaff = staff.map(s => ({
+            ...s,
+            specialties: s.specialties ? JSON.parse(s.specialties) : []
+        }));
+        res.json(cleanedStaff);
+    } catch (err) {
+        console.error(err);
+        res.status(500).json({ error: "Failed to fetch staff" });
+    }
+});
+
+// --- [NEW] D. Get Booked Slots Endpoint (for marketplace) ---
+app.get('/api/booked-slots', (req, res) => {
     try {
         const { merchant_id, date } = req.query;
         if (!merchant_id || !date) {
@@ -137,8 +154,8 @@ app.get('/api/bookings', (req, res) => {
         // Return array of times, e.g. ["2:00 PM", "4:30 PM"]
         res.json(bookings.map(b => b.booking_time));
     } catch (err) {
-        console.error("Error fetching bookings:", err);
-        res.status(500).json({ error: "Failed to fetch bookings" });
+        console.error("Error fetching booked slots:", err);
+        res.status(500).json({ error: "Failed to fetch booked slots" });
     }
 });
 
